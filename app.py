@@ -14,6 +14,68 @@ import torch
 
 from dia.model import Dia
 
+from openai import OpenAI
+
+ollama_model = "gemma3"
+conversation_history = []
+system_message = (
+    "Your name is Nova. "
+    "You are a voice-friendly assistant. "
+    "Your responses are designed to be spoken aloud using a Text-to-Speech system. "
+    "Avoid overly complex sentence structures, and do not include emojis, code, links, or formatting symbols like asterisks or backticks."
+)
+
+ollama_client = OpenAI(
+    base_url='http://localhost:11434/v1',
+    api_key=ollama_model
+)
+
+def ollama_chat(user_input, model=ollama_model):
+    conversation_history.append({"role": "user", "content": user_input})
+    messages = [{"role": "system", "content": system_message}] + conversation_history
+
+    response = ollama_client.chat.completions.create(
+        model=model,
+        messages=messages
+    )
+
+    assistant_reply = response.choices[0].message.content
+    conversation_history.append({"role": "assistant", "content": assistant_reply})
+
+    return assistant_reply
+
+def chat_then_speak(
+    user_text,
+    audio_prompt_text_input,
+    audio_prompt_input,
+    max_new_tokens,
+    cfg_scale,
+    temperature,
+    top_p,
+    cfg_filter_top_k,
+    speed_factor,
+    seed,
+):
+    # Step 1: Get AI response
+    ai_response = ollama_chat(user_text)
+
+    # Step 2: Send AI response to TTS
+    audio_output, final_seed, console_output = run_inference(
+        text_input=ai_response,
+        audio_prompt_text_input=audio_prompt_text_input,
+        audio_prompt_input=audio_prompt_input,
+        max_new_tokens=max_new_tokens,
+        cfg_scale=cfg_scale,
+        temperature=temperature,
+        top_p=top_p,
+        cfg_filter_top_k=cfg_filter_top_k,
+        speed_factor=speed_factor,
+        seed=seed,
+    )
+
+    return audio_output, final_seed, f"[AI Response]\n{ai_response}\n\n[TTS Log]\n{console_output}"
+
+
 
 # --- Global Setup ---
 parser = argparse.ArgumentParser(description="Gradio interface for Nari TTS")
@@ -273,8 +335,7 @@ if example_txt_path.exists():
 
 # Build Gradio UI
 with gr.Blocks(css=css, theme="gradio/dark") as demo:
-    gr.Markdown("# Nari Text-to-Speech Synthesis")
-
+    gr.Markdown(f"# Chatting with {ollama_model}")
     with gr.Row(equal_height=False):
         with gr.Column(scale=1):
             with gr.Accordion("Audio Reference Prompt (Optional)", open=False):
@@ -290,12 +351,6 @@ with gr.Blocks(css=css, theme="gradio/dark") as demo:
                     value="",
                     lines=5,  # Increased lines
                 )
-            text_input = gr.Textbox(
-                label="Text To Generate",
-                placeholder="Enter text here...",
-                value=default_text,
-                lines=5,  # Increased lines
-            )
             with gr.Accordion("Generation Parameters", open=False):
                 max_new_tokens = gr.Slider(
                     label="Max New Tokens (Audio Length)",
@@ -353,87 +408,36 @@ with gr.Blocks(css=css, theme="gradio/dark") as demo:
                     interactive=True,
                     info="Set a generation seed for reproducible outputs. Leave empty or -1 for random seed.",
                 )
-
-            run_button = gr.Button("Generate Audio", variant="primary")
-
+            
         with gr.Column(scale=1):
-            audio_output = gr.Audio(
-                label="Generated Audio",
-                type="numpy",
-                autoplay=False,
-            )
-            seed_output = gr.Textbox(label="Generation Seed", interactive=False)
-            console_output = gr.Textbox(label="Console Output Log", lines=10, interactive=False)
+            with gr.Accordion("Chat with AI", open=False):
+                user_chat_input = gr.Textbox(label="Ask anything from AI", lines=3, placeholder="Ask me anything...")
+                chat_audio_output = gr.Audio(label="AI Spoken Response", autoplay=True)
+                chat_seed_output = gr.Textbox(label="Seed")
+                chat_console_output = gr.Textbox(label="Debug Output", lines=10)
 
-    # Link button click to function
-    run_button.click(
-        fn=run_inference,
-        inputs=[
-            text_input,
-            audio_prompt_text_input,
-            audio_prompt_input,
-            max_new_tokens,
-            cfg_scale,
-            temperature,
-            top_p,
-            cfg_filter_top_k,
-            speed_factor_slider,
-            seed_input,
-        ],
-        outputs=[
-            audio_output,
-            seed_output,
-            console_output,
-        ],  # Add status_output here if using it
-        api_name="generate_audio",
-    )
+                chat_button = gr.Button("Ask AI", variant="primary")
 
-    # Add examples (ensure the prompt path is correct or remove it if example file doesn't exist)
-    example_prompt_path = "./example_prompt.mp3"  # Adjust if needed
-    examples_list = [
-        [
-            "[S1] Oh fire! Oh my goodness! What's the procedure? What to we do people? The smoke could be coming through an air duct! \n[S2] Oh my god! Okay.. it's happening. Everybody stay calm! \n[S1] What's the procedure... \n[S2] Everybody stay fucking calm!!!... Everybody fucking calm down!!!!! \n[S1] No! No! If you touch the handle, if its hot there might be a fire down the hallway! ",
-            None,
-            3072,
-            3.0,
-            1.8,
-            0.95,
-            45,
-            1.0,
-        ],
-        [
-            "[S1] Open weights text to dialogue model. \n[S2] You get full control over scripts and voices. \n[S1] I'm biased, but I think we clearly won. \n[S2] Hard to disagree. (laughs) \n[S1] Thanks for listening to this demo. \n[S2] Try it now on Git hub and Hugging Face. \n[S1] If you liked our model, please give us a star and share to your friends. \n[S2] This was Nari Labs.",
-            example_prompt_path if Path(example_prompt_path).exists() else None,
-            3072,
-            3.0,
-            1.8,
-            0.95,
-            45,
-            1.0,
-        ],
-    ]
-
-    if examples_list:
-        gr.Examples(
-            examples=examples_list,
-            inputs=[
-                text_input,
-                audio_prompt_input,
-                max_new_tokens,
-                cfg_scale,
-                temperature,
-                top_p,
-                cfg_filter_top_k,
-                speed_factor_slider,
-                seed_input,
-            ],
-            outputs=[audio_output],
-            fn=run_inference,
-            cache_examples=False,
-            label="Examples (Click to Run)",
-        )
-    else:
-        gr.Markdown("_(No examples configured or example prompt file missing)_")
+                chat_button.click(
+                    fn=chat_then_speak,
+                    inputs=[
+                        user_chat_input,
+                        audio_prompt_text_input,
+                        audio_prompt_input,
+                        max_new_tokens,
+                        cfg_scale,
+                        temperature,
+                        top_p,
+                        cfg_filter_top_k,
+                        speed_factor_slider,
+                        seed_input,
+                    ],
+                    outputs=[
+                        chat_audio_output,
+                        chat_seed_output,
+                        chat_console_output,
+                    ]
+                )
 
 # --- Launch the App ---
 if __name__ == "__main__":
