@@ -4,6 +4,7 @@ import io
 import random
 import tempfile
 import time
+
 from pathlib import Path
 from typing import Optional, Tuple
 
@@ -15,6 +16,22 @@ import torch
 from dia.model import Dia
 
 from openai import OpenAI
+
+from transformers import pipeline
+
+transcriber = pipeline("automatic-speech-recognition", model="openai/whisper-base.en")
+
+def transcribe(audio):
+    sr, y = audio
+    
+    # Convert to mono if stereo
+    if y.ndim > 1:
+        y = y.mean(axis=1)
+        
+    y = y.astype(np.float32)
+    y /= np.max(np.abs(y))
+    
+    return transcriber({"sampling_rate": sr, "raw": y})["text"] 
 
 ollama_model = "gemma3"
 conversation_history = []
@@ -43,6 +60,37 @@ def ollama_chat(user_input, model=ollama_model):
     conversation_history.append({"role": "assistant", "content": assistant_reply})
 
     return assistant_reply
+
+def transcribe_and_chat(
+    audio,
+    audio_prompt_text_input,
+    audio_prompt_input,
+    max_new_tokens,
+    cfg_scale,
+    temperature,
+    top_p,
+    cfg_filter_top_k,
+    speed_factor,
+    seed,
+):
+    # Step 1: transcribe audio input
+    user_text = transcribe(audio)
+    
+    # Step 2: use transcribed text as chat input
+    audio_output, final_seed, console_output = chat_then_speak(
+        user_text,
+        audio_prompt_text_input,
+        audio_prompt_input,
+        max_new_tokens,
+        cfg_scale,
+        temperature,
+        top_p,
+        cfg_filter_top_k,
+        speed_factor,
+        seed,
+    )
+    
+    return user_text, audio_output, final_seed, console_output
 
 def chat_then_speak(
     user_text,
@@ -334,7 +382,7 @@ if example_txt_path.exists():
 
 
 # Build Gradio UI
-with gr.Blocks(css=css, theme="gradio/dark") as demo:
+with gr.Blocks(css=css, theme=gr.themes.Default()) as demo:
     gr.Markdown(f"# Chatting with {ollama_model}")
     with gr.Row(equal_height=False):
         with gr.Column(scale=1):
@@ -410,18 +458,46 @@ with gr.Blocks(css=css, theme="gradio/dark") as demo:
                 )
             
         with gr.Column(scale=1):
-            with gr.Accordion("Chat with AI", open=False):
-                user_chat_input = gr.Textbox(label="Ask anything from AI", lines=3, placeholder="Ask me anything...")
+            with gr.Accordion("Chat with AI (Text)", open=False):
+                user_text_input = gr.Textbox(label="Ask anything from AI", lines=3, placeholder="Ask me anything...")
+                chat_button_text = gr.Button("Ask AI", variant="primary")
+
+            with gr.Accordion("Chat with AI (Voice)", open=False):
+                user_voice_input = gr.Audio(label="Ask AI something", sources="microphone")
+                chat_button_voice = gr.Button("Ask AI", variant="primary")
+                user_voice_output = gr.Textbox(label="You asked AI")
+            
+            with gr.Accordion("Output", open=True):
                 chat_audio_output = gr.Audio(label="AI Spoken Response", autoplay=True)
                 chat_seed_output = gr.Textbox(label="Seed")
                 chat_console_output = gr.Textbox(label="Debug Output", lines=10)
 
-                chat_button = gr.Button("Ask AI", variant="primary")
+                chat_button_voice.click(
+                    fn=transcribe_and_chat,
+                    inputs=[
+                        user_voice_input,
+                        audio_prompt_text_input,
+                        audio_prompt_input,
+                        max_new_tokens,
+                        cfg_scale,
+                        temperature,
+                        top_p,
+                        cfg_filter_top_k,
+                        speed_factor_slider,
+                        seed_input,
+                    ],
+                    outputs=[
+                        user_voice_output,   # show transcript
+                        chat_audio_output,   # AI spoken response audio
+                        chat_seed_output,    # seed text
+                        chat_console_output, # debug output
+                    ]
+                )
 
-                chat_button.click(
+                chat_button_text.click(
                     fn=chat_then_speak,
                     inputs=[
-                        user_chat_input,
+                        user_text_input,
                         audio_prompt_text_input,
                         audio_prompt_input,
                         max_new_tokens,
@@ -437,7 +513,7 @@ with gr.Blocks(css=css, theme="gradio/dark") as demo:
                         chat_seed_output,
                         chat_console_output,
                     ]
-                )
+                )                
 
 # --- Launch the App ---
 if __name__ == "__main__":
